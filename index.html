@@ -130,6 +130,19 @@ button { cursor: pointer; }
 .switch[aria-checked=true] { background: var(--leaf); }
 .switch[aria-checked=true]::after { transform: translateX(28px); }
 .switch:disabled { opacity: .55; cursor: wait; }
+.relay-actions { display: flex; gap: 6px; flex: none; }
+.relay-action {
+  border: 1px solid var(--line); border-radius: 9px; padding: 8px 12px;
+  background: #fff; font-weight: 600; min-width: 52px;
+}
+.relay-action[data-state="ON"][aria-pressed="true"] { background: var(--leaf); color: white; border-color: var(--leaf); }
+.relay-action[data-state="OFF"][aria-pressed="true"] { background: var(--ink); color: white; border-color: var(--ink); }
+.relay-action:disabled { opacity: .55; cursor: not-allowed; }
+.control-hint { color: var(--ink-2); font-size: 15px; margin: 0 0 8px; }
+@media (max-width: 380px) {
+  .row { gap: 6px; }
+  .relay-action { min-width: 42px; padding: 7px; }
+}
 
 .toast {
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); max-width: calc(100% - 28px);
@@ -200,6 +213,7 @@ button { cursor: pointer; }
 
   <section class="panel" aria-label="ควบคุมอุปกรณ์">
     <h2>ควบคุมอุปกรณ์</h2>
+    <p class="control-hint" id="controlHint">กดปลดล็อกควบคุมด้านบนเพื่อเปิดหรือปิดอุปกรณ์</p>
     <ul class="rows" id="rows"></ul>
   </section>
 </div>
@@ -226,6 +240,7 @@ let chart = null;
 let busy = new Set();
 let lastData = null;
 let timer = null;
+let refreshVersion = 0;
 
 function toast(msg) {
   const t = $("toast");
@@ -268,6 +283,9 @@ function showApp() {
   $("loginView").hidden = true;
   $("appView").hidden = false;
   $("logout").textContent = password ? "ล็อกการควบคุม" : "ปลดล็อกควบคุม";
+  $("controlHint").textContent = password
+    ? "เลือกเปิดหรือปิดแต่ละอุปกรณ์ บอร์ดจะรับคำสั่งในรอบถัดไป"
+    : "กดปลดล็อกควบคุมด้านบนเพื่อเปิดหรือปิดอุปกรณ์";
   refresh();
   clearInterval(timer);
   timer = setInterval(() => { if (!document.hidden) refresh(); }, CFG.REFRESH_MS);
@@ -289,7 +307,7 @@ $("loginForm").addEventListener("submit", async e => {
     const pw = $("pw").value;
     const d = await api({ action: "auth", pw });
     if (d.error === "auth") { err.textContent = "รหัสผ่านไม่ถูกต้อง ลองกรอกใหม่อีกครั้ง"; return; }
-    if (d.error) { err.textContent = "ระบบหลังบ้านมีปัญหา ลองใหม่อีกครั้ง"; return; }
+    if (!d.ok) { err.textContent = "ระบบหลังบ้านมีปัญหา ลองใหม่อีกครั้ง"; return; }
     password = pw;
     try {
       (  $("remember").checked ? localStorage : sessionStorage ).setItem("farmPw", pw);
@@ -305,8 +323,10 @@ $("logout").addEventListener("click", () => password ? logout() : showLogin());
 
 /* ============ โหลดและแสดงผล ============ */
 async function refresh() {
+  const version = ++refreshVersion;
   try {
     const d = await api({ action: "get", hours });
+    if (version !== refreshVersion) return;
     if (d.error === "auth") {
       $("offlineNotice").hidden = false;
       $("offlineNotice").textContent = "กรุณาเผยแพร่ Code.gs เวอร์ชันล่าสุดใน Apps Script";
@@ -315,6 +335,7 @@ async function refresh() {
     if (d.error) throw new Error(d.error);
     render(d);
   } catch {
+    if (version !== refreshVersion) return;
     $("offlineNotice").hidden = false;
     $("offlineNotice").textContent = "โหลดข้อมูลไม่สำเร็จ ตรวจสอบอินเทอร์เน็ตของโทรศัพท์หรือคอมพิวเตอร์";
   }
@@ -466,31 +487,41 @@ function renderSwitches(relay) {
     edit.addEventListener("click", () => renameChannel(ch, r.name));
     name.append(edit);
     main.append(name);
+    const actual = !online ? "บอร์ดออฟไลน์" : r.applied === "ON" ? "GPIO เปิด" :
+      r.applied === "OFF" ? "GPIO ปิด" : "ยังไม่ได้รับสถานะ GPIO";
     main.append(el("div", "sub " + (waiting ? "is-wait" : on ? "is-on" : ""),
-      !online ? "รอบอร์ดออนไลน์" : waiting ? "รอบอร์ดรับคำสั่ง" : on ? "ขา GPIO เปิดอยู่" : "ขา GPIO ปิดอยู่"));
+      actual + " · คำสั่ง " + (on ? "เปิด" : "ปิด") + (waiting ? " · รออัปเดต" : "")));
 
-    const sw = el("button", "switch");
-    sw.type = "button";
-    sw.setAttribute("role", "switch");
-    sw.setAttribute("aria-checked", String(on));
-    sw.setAttribute("aria-label", r.name);
-    sw.disabled = !password || busy.has(ch);
-    sw.addEventListener("click", () => setRelay(ch, on ? "OFF" : "ON"));
-
-    li.append(main, sw);
+    const actions = el("div", "relay-actions");
+    [["ON", "เปิด"], ["OFF", "ปิด"]].forEach(([state, label]) => {
+      const button = el("button", "relay-action", label);
+      button.type = "button";
+      button.dataset.state = state;
+      button.setAttribute("aria-label", label + " " + r.name);
+      button.setAttribute("aria-pressed", String(r.state === state));
+      button.disabled = !password || busy.has(ch);
+      button.addEventListener("click", () => setRelay(ch, state));
+      actions.append(button);
+    });
+    li.append(main, actions);
     ul.append(li);
   });
 }
 
 async function setRelay(ch, state) {
+  if (!password || !lastData || busy.has(ch)) return;
   busy.add(ch);
+  ++refreshVersion;
   renderSwitches(lastData.relay);
   try {
     const d = await api({ action: "set", pw: password, ch, state });
     if (d.error === "auth") { logout(); toast("กรุณาปลดล็อกการควบคุมอีกครั้ง"); return; }
-    if (d.error) throw new Error(d.error);
+    if (!d.ok || Number(d.ch) !== ch || d.state !== state) throw new Error(d.error || "response");
+    ++refreshVersion;
     if (!lastData) return;
     lastData.relay[ch - 1].state = state;
+    toast("ส่งคำสั่ง" + (state === "ON" ? "เปิด" : "ปิด") + "แล้ว");
+    setTimeout(refresh, 1200);
   } catch {
     toast("สั่งไม่สำเร็จ ตรวจสอบอินเทอร์เน็ตแล้วลองใหม่");
   } finally {
@@ -534,8 +565,8 @@ if (saved) {
   api({ action: "auth", pw: saved }).then(d => {
     if (d.ok) {
       password = saved;
-      $("logout").textContent = "ล็อกการควบคุม";
       if (lastData) renderSwitches(lastData.relay);
+      showApp();
     }
   }).catch(() => {});
 }
